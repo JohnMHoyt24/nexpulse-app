@@ -10,6 +10,7 @@ import (
 )
 
 const createMonitor = `-- name: CreateMonitor :one
+
 INSERT INTO monitors (name, url, method, interval_seconds, timeout_seconds, expected_status)
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at
@@ -17,17 +18,23 @@ RETURNING id, name, url, method, interval_seconds, timeout_seconds, expected_sta
 
 type CreateMonitorParams struct {
 	Name            string `json:"name"`
-	Url             string `json:"url"`
+	URL             string `json:"url"`
 	Method          string `json:"method"`
 	IntervalSeconds int32  `json:"interval_seconds"`
 	TimeoutSeconds  int32  `json:"timeout_seconds"`
 	ExpectedStatus  int32  `json:"expected_status"`
 }
 
+// Queries for the monitors table. sqlc turns each "-- name:" block into a Go
+// method in internal/db/monitors.sql.go; the suffix sets what it returns
+// (:one = a single row, :many = a slice, :execrows = rows affected).
+// Comments placed right after a "-- name:" line become that method's doc comment.
+// CreateMonitor inserts a new monitor and returns it with its generated ID and
+// timestamps. is_active is left to its default (true).
 func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (Monitor, error) {
 	row := q.db.QueryRow(ctx, createMonitor,
 		arg.Name,
-		arg.Url,
+		arg.URL,
 		arg.Method,
 		arg.IntervalSeconds,
 		arg.TimeoutSeconds,
@@ -37,7 +44,7 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
-		&i.Url,
+		&i.URL,
 		&i.Method,
 		&i.IntervalSeconds,
 		&i.TimeoutSeconds,
@@ -54,6 +61,8 @@ DELETE FROM monitors
 WHERE id = $1
 `
 
+// DeleteMonitor removes a monitor (and, by cascade, its check results) and
+// returns the number of rows deleted; 0 means the ID did not exist.
 func (q *Queries) DeleteMonitor(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteMonitor, id)
 	if err != nil {
@@ -67,13 +76,14 @@ SELECT id, name, url, method, interval_seconds, timeout_seconds, expected_status
 WHERE id = $1
 `
 
+// GetMonitor returns the monitor with the given ID, or pgx.ErrNoRows if none exists.
 func (q *Queries) GetMonitor(ctx context.Context, id int64) (Monitor, error) {
 	row := q.db.QueryRow(ctx, getMonitor, id)
 	var i Monitor
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
-		&i.Url,
+		&i.URL,
 		&i.Method,
 		&i.IntervalSeconds,
 		&i.TimeoutSeconds,
@@ -90,6 +100,7 @@ SELECT id, name, url, method, interval_seconds, timeout_seconds, expected_status
 ORDER BY created_at DESC
 `
 
+// ListMonitors returns every monitor, newest first.
 func (q *Queries) ListMonitors(ctx context.Context) ([]Monitor, error) {
 	rows, err := q.db.Query(ctx, listMonitors)
 	if err != nil {
@@ -102,7 +113,7 @@ func (q *Queries) ListMonitors(ctx context.Context) ([]Monitor, error) {
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
-			&i.Url,
+			&i.URL,
 			&i.Method,
 			&i.IntervalSeconds,
 			&i.TimeoutSeconds,
@@ -138,7 +149,7 @@ RETURNING id, name, url, method, interval_seconds, timeout_seconds, expected_sta
 type UpdateMonitorParams struct {
 	ID              int64  `json:"id"`
 	Name            string `json:"name"`
-	Url             string `json:"url"`
+	URL             string `json:"url"`
 	Method          string `json:"method"`
 	IntervalSeconds int32  `json:"interval_seconds"`
 	TimeoutSeconds  int32  `json:"timeout_seconds"`
@@ -146,11 +157,13 @@ type UpdateMonitorParams struct {
 	IsActive        bool   `json:"is_active"`
 }
 
+// UpdateMonitor replaces every editable field of a monitor, bumps updated_at,
+// and returns the updated row.
 func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (Monitor, error) {
 	row := q.db.QueryRow(ctx, updateMonitor,
 		arg.ID,
 		arg.Name,
-		arg.Url,
+		arg.URL,
 		arg.Method,
 		arg.IntervalSeconds,
 		arg.TimeoutSeconds,
@@ -161,7 +174,7 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
-		&i.Url,
+		&i.URL,
 		&i.Method,
 		&i.IntervalSeconds,
 		&i.TimeoutSeconds,
