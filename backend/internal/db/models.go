@@ -5,28 +5,30 @@
 package db
 
 import (
+	"time"
+
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type CheckResult struct {
-	ID             int64              `json:"id"`
-	MonitorID      int64              `json:"monitor_id"`
-	CheckedAt      pgtype.Timestamptz `json:"checked_at"`
-	IsUp           bool               `json:"is_up"`
-	StatusCode     pgtype.Int4        `json:"status_code"`
-	ResponseTimeMs pgtype.Int4        `json:"response_time_ms"`
-	ErrorMessage   pgtype.Text        `json:"error_message"`
+	ID             int64       `json:"id"`
+	MonitorID      int64       `json:"monitor_id"`
+	CheckedAt      time.Time   `json:"checked_at"`
+	IsUp           bool        `json:"is_up"`
+	StatusCode     pgtype.Int4 `json:"status_code"`
+	ResponseTimeMs pgtype.Int4 `json:"response_time_ms"`
+	ErrorMessage   pgtype.Text `json:"error_message"`
 }
 
 type Monitor struct {
-	ID              int64              `json:"id"`
-	Name            string             `json:"name"`
-	Url             string             `json:"url"`
-	Method          string             `json:"method"`
-	IntervalSeconds int32              `json:"interval_seconds"`
-	TimeoutSeconds  int32              `json:"timeout_seconds"`
-	ExpectedStatus  int32              `json:"expected_status"`
-	IsActive        bool               `json:"is_active"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	ID              int64     `json:"id"`
+	Name            string    `json:"name"`
+	URL             string    `json:"url"`
+	Method          string    `json:"method"`
+	IntervalSeconds int32     `json:"interval_seconds"`
+	TimeoutSeconds  int32     `json:"timeout_seconds"`
+	ExpectedStatus  int32     `json:"expected_status"`
+	IsActive        bool      `json:"is_active"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
