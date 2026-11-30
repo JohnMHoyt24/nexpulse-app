@@ -12,3 +12,8 @@ sql:
         sql_package: "pgx/v5"  # use pgx types/driver instead of database/sql
         emit_json_tags: true   # add `json:"..."` tags to generated structs
         emit_empty_slices: true # :many queries return [] rather than nil when no rows match
+        emit_interface: true
+        initialisms: ["id", "url"]
+        overrides:
+          - db_type: "timestamptz"
+            go_type: "time.Time"
