@@ -23,7 +23,7 @@ func (f fakePinger) Ping(ctx context.Context) error {
 // TestRoutes checks that the router sends requests to the right place and
 // rejects the wrong method or an unknown path with the right status code.
 func TestRoutes(t *testing.T) {
-	handler := New(fakePinger{})
+	handler := New(fakePinger{}, &fakeQuerier{})
 
 	tests := []struct {
 		name       string
@@ -34,6 +34,9 @@ func TestRoutes(t *testing.T) {
 		{"health check returns OK", http.MethodGet, "/healthz", http.StatusOK},
 		{"wrong method is rejected", http.MethodPost, "/healthz", http.StatusMethodNotAllowed},
 		{"unknown path returns 404", http.MethodGet, "/does-not-exist", http.StatusNotFound},
+		{"list monitors", http.MethodGet, "/api/monitors", http.StatusOK},
+		{"monitors collection rejects DELETE", http.MethodDelete, "/api/monitors", http.StatusMethodNotAllowed},
+		{"monitor item rejects POST", http.MethodPost, "/api/monitors/1", http.StatusMethodNotAllowed},
 	}
 
 	for _, tt := range tests {
@@ -80,7 +83,7 @@ func TestHealthCheck(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 			rec := httptest.NewRecorder()
 
-			New(fakePinger{err: tt.dbErr}).ServeHTTP(rec, req)
+			New(fakePinger{err: tt.dbErr}, &fakeQuerier{}).ServeHTTP(rec, req)
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)

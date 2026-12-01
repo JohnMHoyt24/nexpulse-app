@@ -14,6 +14,8 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// Server holds the dependencies the HTTP handlers need. Both are interfaces
+// so tests can swap in fakes instead of a real database.
 type Server struct {
 	pinger  Pinger
 	queries db.Querier
