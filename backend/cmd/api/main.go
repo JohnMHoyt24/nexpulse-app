@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
+	"github.com/JohnMHoyt24/nexpulse/backend/internal/db"
 	"github.com/JohnMHoyt24/nexpulse/backend/internal/server"
 )
 
@@ -63,7 +64,7 @@ func main() {
 	// forever (ReadHeaderTimeout in particular guards against Slowloris).
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(pool),
+		Handler:           server.New(pool, db.New(pool)),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
