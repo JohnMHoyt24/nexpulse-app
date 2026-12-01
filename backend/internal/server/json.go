@@ -16,7 +16,7 @@ type errorResponse struct {
 	Fields map[string]string `json:"fields,omitempty"`
 }
 
-// writeJSON sneds v as a JSON response with the given status code.
+// writeJSON sends v as a JSON response with the given status code.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
