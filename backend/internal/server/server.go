@@ -33,6 +33,9 @@ func New(pinger Pinger, queries db.Querier) http.Handler {
 	mux.HandleFunc("GET /api/monitors/{id}", s.handleGetMonitor)
 	mux.HandleFunc("PUT /api/monitors/{id}", s.handleUpdateMonitor)
 	mux.HandleFunc("DELETE /api/monitors/{id}", s.handleDeleteMonitor)
+	mux.HandleFunc("GET /api/monitors/{id}/results", s.handleListCheckResults)
+
+	mux.HandleFunc("GET /api/status", s.handleStatus)
 
 	return mux
 }
