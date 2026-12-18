@@ -1,8 +1,8 @@
 // Command api is the entry point for the Nexpulse HTTP API.
 //
 // It loads its configuration, opens a Postgres connection pool, starts the
-// HTTP server, and shuts down cleanly when the process receives SIGINT
-// (Ctrl+C) or SIGTERM.
+// background checker and the HTTP server, and shuts down cleanly when the
+// process receives SIGINT (Ctrl+C) or SIGTERM.
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
 
+	"github.com/JohnMHoyt24/nexpulse/backend/internal/checker"
 	"github.com/JohnMHoyt24/nexpulse/backend/internal/db"
 	"github.com/JohnMHoyt24/nexpulse/backend/internal/server"
 )
@@ -60,11 +61,22 @@ func main() {
 
 	log.Println("connected to database")
 
+	queries := db.New(pool)
+
+	// The checker runs until ctx is cancelled. checkerDone lets shutdown wait
+	// for in-flight checks before the pool is closed underneath them.
+	checks := checker.New(queries, checker.NewSafeClient())
+	checkerDone := make(chan struct{})
+	go func() {
+		defer close(checkerDone)
+		checks.Run(ctx)
+	}()
+
 	// The timeouts stop slow or stalled clients from holding connections open
 	// forever (ReadHeaderTimeout in particular guards against Slowloris).
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(pool, db.New(pool)),
+		Handler:           server.New(pool, queries),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -95,4 +107,9 @@ func main() {
 	}
 
 	log.Println("server stopped")
+
+	// ctx is already cancelled, so in-flight checks are being abandoned; this
+	// only waits for them to return.
+	<-checkerDone
+	log.Println("checker stopped")
 }

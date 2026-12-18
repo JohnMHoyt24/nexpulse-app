@@ -40,3 +40,17 @@ SET name = $2,
     updated_at = now()
 WHERE id = $1
 RETURNING *;
+
+-- name: ListDueMonitors :many
+-- ListDueMonitors returns the active monitors whose most recent check started
+-- at least interval_seconds ago, or that have never been checked. The checker
+-- polls this instead of keeping its own schedule, so edits, pauses, deletes and
+-- restarts take effect without any in-memory state to keep in sync.
+SELECT m.* FROM monitors m
+WHERE m.is_active
+  AND NOT EXISTS (
+    SELECT 1 FROM check_results cr
+    WHERE cr.monitor_id = m.id
+      AND cr.checked_at > now() - make_interval(secs => m.interval_seconds)
+  )
+ORDER BY m.id;

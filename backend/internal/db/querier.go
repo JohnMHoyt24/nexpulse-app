@@ -6,9 +6,14 @@ package db
 
 import (
 	"context"
+	"time"
 )
 
 type Querier interface {
+	// CreateCheckResult records the outcome of one check. checked_at is passed in
+	// (the time the check started) rather than defaulted, so the next check is due
+	// interval_seconds after this one started, not after it finished.
+	CreateCheckResult(ctx context.Context, arg CreateCheckResultParams) (CheckResult, error)
 	// Queries for the monitors table. sqlc turns each "-- name:" block into a Go
 	// method in internal/db/monitors.sql.go; the suffix sets what it returns
 	// (:one = a single row, :many = a slice, :execrows = rows affected).
@@ -21,8 +26,25 @@ type Querier interface {
 	DeleteMonitor(ctx context.Context, id int64) (int64, error)
 	// GetMonitor returns the monitor with the given ID, or pgx.ErrNoRows if none exists.
 	GetMonitor(ctx context.Context, id int64) (Monitor, error)
+	// ListCheckResults returns up to row_limit of a monitor's results, newest first.
+	ListCheckResults(ctx context.Context, arg ListCheckResultsParams) ([]CheckResult, error)
+	// ListDueMonitors returns the active monitors whose most recent check started
+	// at least interval_seconds ago, or that have never been checked. The checker
+	// polls this instead of keeping its own schedule, so edits, pauses, deletes and
+	// restarts take effect without any in-memory state to keep in sync.
+	ListDueMonitors(ctx context.Context) ([]Monitor, error)
 	// ListMonitors returns every monitor, newest first.
 	ListMonitors(ctx context.Context) ([]Monitor, error)
+	// ListRecentCheckResults returns up to per_monitor of the newest results for
+	// every monitor, ordered by monitor and then newest first. The LATERAL join
+	// lets each monitor use the (monitor_id, checked_at) index instead of
+	// scanning the whole table.
+	ListRecentCheckResults(ctx context.Context, perMonitor int32) ([]CheckResult, error)
+	// ListUptimeStats summarizes each monitor's results since the given time.
+	// Monitors with no results in that window are left out. responded_checks
+	// counts checks that got a response; avg_response_time_ms averages only
+	// those, and is 0 when there were none.
+	ListUptimeStats(ctx context.Context, since time.Time) ([]ListUptimeStatsRow, error)
 	// UpdateMonitor replaces every editable field of a monitor, bumps updated_at,
 	// and returns the updated row.
 	UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (Monitor, error)

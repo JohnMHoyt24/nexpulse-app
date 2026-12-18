@@ -95,6 +95,52 @@ func (q *Queries) GetMonitor(ctx context.Context, id int64) (Monitor, error) {
 	return i, err
 }
 
+const listDueMonitors = `-- name: ListDueMonitors :many
+SELECT m.id, m.name, m.url, m.method, m.interval_seconds, m.timeout_seconds, m.expected_status, m.is_active, m.created_at, m.updated_at FROM monitors m
+WHERE m.is_active
+  AND NOT EXISTS (
+    SELECT 1 FROM check_results cr
+    WHERE cr.monitor_id = m.id
+      AND cr.checked_at > now() - make_interval(secs => m.interval_seconds)
+  )
+ORDER BY m.id
+`
+
+// ListDueMonitors returns the active monitors whose most recent check started
+// at least interval_seconds ago, or that have never been checked. The checker
+// polls this instead of keeping its own schedule, so edits, pauses, deletes and
+// restarts take effect without any in-memory state to keep in sync.
+func (q *Queries) ListDueMonitors(ctx context.Context) ([]Monitor, error) {
+	rows, err := q.db.Query(ctx, listDueMonitors)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Monitor{}
+	for rows.Next() {
+		var i Monitor
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.URL,
+			&i.Method,
+			&i.IntervalSeconds,
+			&i.TimeoutSeconds,
+			&i.ExpectedStatus,
+			&i.IsActive,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMonitors = `-- name: ListMonitors :many
 SELECT id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at FROM monitors
 ORDER BY created_at DESC

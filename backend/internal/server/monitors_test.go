@@ -24,13 +24,50 @@ type fakeQuerier struct {
 	rowsAffected int64
 	err          error
 
-	calls     int
-	gotID     int64
-	gotCreate db.CreateMonitorParams
-	gotUpdate db.UpdateMonitorParams
+	// Check-result methods return these, so a test can make the monitor
+	// lookup succeed and the results query fail.
+	results    []db.CheckResult
+	uptime     []db.ListUptimeStatsRow
+	resultsErr error
+
+	calls          int
+	gotID          int64
+	gotCreate      db.CreateMonitorParams
+	gotUpdate      db.UpdateMonitorParams
+	gotListResults db.ListCheckResultsParams
+	gotPerMonitor  int32
+	gotSince       time.Time
 }
 
 var _ db.Querier = (*fakeQuerier)(nil)
+
+func (f *fakeQuerier) CreateCheckResult(ctx context.Context, arg db.CreateCheckResultParams) (db.CheckResult, error) {
+	f.calls++
+	return db.CheckResult{}, f.resultsErr
+}
+
+func (f *fakeQuerier) ListCheckResults(ctx context.Context, arg db.ListCheckResultsParams) ([]db.CheckResult, error) {
+	f.calls++
+	f.gotListResults = arg
+	return f.results, f.resultsErr
+}
+
+func (f *fakeQuerier) ListDueMonitors(ctx context.Context) ([]db.Monitor, error) {
+	f.calls++
+	return f.monitors, f.err
+}
+
+func (f *fakeQuerier) ListRecentCheckResults(ctx context.Context, perMonitor int32) ([]db.CheckResult, error) {
+	f.calls++
+	f.gotPerMonitor = perMonitor
+	return f.results, f.resultsErr
+}
+
+func (f *fakeQuerier) ListUptimeStats(ctx context.Context, since time.Time) ([]db.ListUptimeStatsRow, error) {
+	f.calls++
+	f.gotSince = since
+	return f.uptime, f.resultsErr
+}
 
 func (f *fakeQuerier) CreateMonitor(ctx context.Context, arg db.CreateMonitorParams) (db.Monitor, error) {
 	f.calls++
