@@ -9,14 +9,29 @@ import (
 	"context"
 )
 
+const countMonitorsByUser = `-- name: CountMonitorsByUser :one
+SELECT count(*) FROM monitors
+WHERE user_id = $1
+`
+
+// CountMonitorsByUser returns how many monitors user_id owns, for enforcing
+// the per-user monitor limit.
+func (q *Queries) CountMonitorsByUser(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, countMonitorsByUser, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createMonitor = `-- name: CreateMonitor :one
 
-INSERT INTO monitors (name, url, method, interval_seconds, timeout_seconds, expected_status)
-VALUES ($1, $2, $3, $4, $5, $6)
-RETURNING id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at
+INSERT INTO monitors (user_id, name, url, method, interval_seconds, timeout_seconds, expected_status)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at, user_id
 `
 
 type CreateMonitorParams struct {
+	UserID          int64  `json:"user_id"`
 	Name            string `json:"name"`
 	URL             string `json:"url"`
 	Method          string `json:"method"`
@@ -29,10 +44,11 @@ type CreateMonitorParams struct {
 // method in internal/db/monitors.sql.go; the suffix sets what it returns
 // (:one = a single row, :many = a slice, :execrows = rows affected).
 // Comments placed right after a "-- name:" line become that method's doc comment.
-// CreateMonitor inserts a new monitor and returns it with its generated ID and
-// timestamps. is_active is left to its default (true).
+// CreateMonitor inserts a new monitor owned by user_id and returns it with its
+// generated ID and timestamps. is_active is left to its default (true).
 func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (Monitor, error) {
 	row := q.db.QueryRow(ctx, createMonitor,
+		arg.UserID,
 		arg.Name,
 		arg.URL,
 		arg.Method,
@@ -52,19 +68,26 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.UserID,
 	)
 	return i, err
 }
 
 const deleteMonitor = `-- name: DeleteMonitor :execrows
 DELETE FROM monitors
-WHERE id = $1
+WHERE id = $1 AND user_id = $2
 `
 
-// DeleteMonitor removes a monitor (and, by cascade, its check results) and
-// returns the number of rows deleted; 0 means the ID did not exist.
-func (q *Queries) DeleteMonitor(ctx context.Context, id int64) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteMonitor, id)
+type DeleteMonitorParams struct {
+	ID     int64 `json:"id"`
+	UserID int64 `json:"user_id"`
+}
+
+// DeleteMonitor removes a monitor owned by user_id (and, by cascade, its check
+// results) and returns the number of rows deleted; 0 means no such monitor
+// belongs to that user.
+func (q *Queries) DeleteMonitor(ctx context.Context, arg DeleteMonitorParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteMonitor, arg.ID, arg.UserID)
 	if err != nil {
 		return 0, err
 	}
@@ -72,13 +95,20 @@ func (q *Queries) DeleteMonitor(ctx context.Context, id int64) (int64, error) {
 }
 
 const getMonitor = `-- name: GetMonitor :one
-SELECT id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at FROM monitors
-WHERE id = $1
+SELECT id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at, user_id FROM monitors
+WHERE id = $1 AND user_id = $2
 `
 
-// GetMonitor returns the monitor with the given ID, or pgx.ErrNoRows if none exists.
-func (q *Queries) GetMonitor(ctx context.Context, id int64) (Monitor, error) {
-	row := q.db.QueryRow(ctx, getMonitor, id)
+type GetMonitorParams struct {
+	ID     int64 `json:"id"`
+	UserID int64 `json:"user_id"`
+}
+
+// GetMonitor returns the monitor with the given ID if user_id owns it, or
+// pgx.ErrNoRows otherwise. SECURITY: another user's monitor looks exactly like
+// a missing one, so handlers can't reveal that it exists.
+func (q *Queries) GetMonitor(ctx context.Context, arg GetMonitorParams) (Monitor, error) {
+	row := q.db.QueryRow(ctx, getMonitor, arg.ID, arg.UserID)
 	var i Monitor
 	err := row.Scan(
 		&i.ID,
@@ -91,12 +121,13 @@ func (q *Queries) GetMonitor(ctx context.Context, id int64) (Monitor, error) {
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.UserID,
 	)
 	return i, err
 }
 
 const listDueMonitors = `-- name: ListDueMonitors :many
-SELECT m.id, m.name, m.url, m.method, m.interval_seconds, m.timeout_seconds, m.expected_status, m.is_active, m.created_at, m.updated_at FROM monitors m
+SELECT m.id, m.name, m.url, m.method, m.interval_seconds, m.timeout_seconds, m.expected_status, m.is_active, m.created_at, m.updated_at, m.user_id FROM monitors m
 WHERE m.is_active
   AND NOT EXISTS (
     SELECT 1 FROM check_results cr
@@ -106,8 +137,9 @@ WHERE m.is_active
 ORDER BY m.id
 `
 
-// ListDueMonitors returns the active monitors whose most recent check started
-// at least interval_seconds ago, or that have never been checked. The checker
+// ListDueMonitors returns the active monitors, across all users, whose most
+// recent check started at least interval_seconds ago, or that have never been
+// checked. The checker
 // polls this instead of keeping its own schedule, so edits, pauses, deletes and
 // restarts take effect without any in-memory state to keep in sync.
 func (q *Queries) ListDueMonitors(ctx context.Context) ([]Monitor, error) {
@@ -130,6 +162,7 @@ func (q *Queries) ListDueMonitors(ctx context.Context) ([]Monitor, error) {
 			&i.IsActive,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.UserID,
 		); err != nil {
 			return nil, err
 		}
@@ -142,13 +175,14 @@ func (q *Queries) ListDueMonitors(ctx context.Context) ([]Monitor, error) {
 }
 
 const listMonitors = `-- name: ListMonitors :many
-SELECT id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at FROM monitors
+SELECT id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at, user_id FROM monitors
+WHERE user_id = $1
 ORDER BY created_at DESC
 `
 
-// ListMonitors returns every monitor, newest first.
-func (q *Queries) ListMonitors(ctx context.Context) ([]Monitor, error) {
-	rows, err := q.db.Query(ctx, listMonitors)
+// ListMonitors returns the monitors user_id owns, newest first.
+func (q *Queries) ListMonitors(ctx context.Context, userID int64) ([]Monitor, error) {
+	rows, err := q.db.Query(ctx, listMonitors, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -167,6 +201,7 @@ func (q *Queries) ListMonitors(ctx context.Context) ([]Monitor, error) {
 			&i.IsActive,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.UserID,
 		); err != nil {
 			return nil, err
 		}
@@ -180,20 +215,21 @@ func (q *Queries) ListMonitors(ctx context.Context) ([]Monitor, error) {
 
 const updateMonitor = `-- name: UpdateMonitor :one
 UPDATE monitors
-SET name = $2,
-    url = $3,
-    method = $4,
-    interval_seconds = $5,
-    timeout_seconds = $6,
-    expected_status = $7,
-    is_active = $8,
+SET name = $3,
+    url = $4,
+    method = $5,
+    interval_seconds = $6,
+    timeout_seconds = $7,
+    expected_status = $8,
+    is_active = $9,
     updated_at = now()
-WHERE id = $1
-RETURNING id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at
+WHERE id = $1 AND user_id = $2
+RETURNING id, name, url, method, interval_seconds, timeout_seconds, expected_status, is_active, created_at, updated_at, user_id
 `
 
 type UpdateMonitorParams struct {
 	ID              int64  `json:"id"`
+	UserID          int64  `json:"user_id"`
 	Name            string `json:"name"`
 	URL             string `json:"url"`
 	Method          string `json:"method"`
@@ -203,11 +239,13 @@ type UpdateMonitorParams struct {
 	IsActive        bool   `json:"is_active"`
 }
 
-// UpdateMonitor replaces every editable field of a monitor, bumps updated_at,
-// and returns the updated row.
+// UpdateMonitor replaces every editable field of a monitor owned by user_id,
+// bumps updated_at, and returns the updated row, or pgx.ErrNoRows if no such
+// monitor belongs to that user.
 func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (Monitor, error) {
 	row := q.db.QueryRow(ctx, updateMonitor,
 		arg.ID,
+		arg.UserID,
 		arg.Name,
 		arg.URL,
 		arg.Method,
@@ -228,6 +266,7 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.UserID,
 	)
 	return i, err
 }

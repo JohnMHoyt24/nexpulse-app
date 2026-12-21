@@ -101,15 +101,21 @@ CROSS JOIN LATERAL (
     ORDER BY c.checked_at DESC
     LIMIT $1
 ) cr
+WHERE m.user_id = $2
 ORDER BY cr.monitor_id, cr.checked_at DESC
 `
 
+type ListRecentCheckResultsParams struct {
+	PerMonitor int32 `json:"per_monitor"`
+	UserID     int64 `json:"user_id"`
+}
+
 // ListRecentCheckResults returns up to per_monitor of the newest results for
-// every monitor, ordered by monitor and then newest first. The LATERAL join
-// lets each monitor use the (monitor_id, checked_at) index instead of
-// scanning the whole table.
-func (q *Queries) ListRecentCheckResults(ctx context.Context, perMonitor int32) ([]CheckResult, error) {
-	rows, err := q.db.Query(ctx, listRecentCheckResults, perMonitor)
+// every monitor user_id owns, ordered by monitor and then newest first. The
+// LATERAL join lets each monitor use the (monitor_id, checked_at) index
+// instead of scanning the whole table.
+func (q *Queries) ListRecentCheckResults(ctx context.Context, arg ListRecentCheckResultsParams) ([]CheckResult, error) {
+	rows, err := q.db.Query(ctx, listRecentCheckResults, arg.PerMonitor, arg.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -137,15 +143,22 @@ func (q *Queries) ListRecentCheckResults(ctx context.Context, perMonitor int32) 
 }
 
 const listUptimeStats = `-- name: ListUptimeStats :many
-SELECT monitor_id,
+SELECT cr.monitor_id,
        count(*) AS total_checks,
-       count(*) FILTER (WHERE is_up) AS up_checks,
-       count(response_time_ms) AS responded_checks,
-       coalesce(round(avg(response_time_ms)), 0)::integer AS avg_response_time_ms
-FROM check_results
-WHERE checked_at >= $1
-GROUP BY monitor_id
+       count(*) FILTER (WHERE cr.is_up) AS up_checks,
+       count(cr.response_time_ms) AS responded_checks,
+       coalesce(round(avg(cr.response_time_ms)), 0)::integer AS avg_response_time_ms
+FROM check_results cr
+JOIN monitors m ON m.id = cr.monitor_id
+WHERE m.user_id = $1
+  AND cr.checked_at >= $2
+GROUP BY cr.monitor_id
 `
+
+type ListUptimeStatsParams struct {
+	UserID int64     `json:"user_id"`
+	Since  time.Time `json:"since"`
+}
 
 type ListUptimeStatsRow struct {
 	MonitorID         int64 `json:"monitor_id"`
@@ -155,12 +168,12 @@ type ListUptimeStatsRow struct {
 	AvgResponseTimeMs int32 `json:"avg_response_time_ms"`
 }
 
-// ListUptimeStats summarizes each monitor's results since the given time.
-// Monitors with no results in that window are left out. responded_checks
-// counts checks that got a response; avg_response_time_ms averages only
-// those, and is 0 when there were none.
-func (q *Queries) ListUptimeStats(ctx context.Context, since time.Time) ([]ListUptimeStatsRow, error) {
-	rows, err := q.db.Query(ctx, listUptimeStats, since)
+// ListUptimeStats summarizes the results since the given time of each monitor
+// user_id owns. Monitors with no results in that window are left out.
+// responded_checks counts checks that got a response; avg_response_time_ms
+// averages only those, and is 0 when there were none.
+func (q *Queries) ListUptimeStats(ctx context.Context, arg ListUptimeStatsParams) ([]ListUptimeStatsRow, error) {
+	rows, err := q.db.Query(ctx, listUptimeStats, arg.UserID, arg.Since)
 	if err != nil {
 		return nil, err
 	}

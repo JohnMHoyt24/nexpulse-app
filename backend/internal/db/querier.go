@@ -6,10 +6,12 @@ package db
 
 import (
 	"context"
-	"time"
 )
 
 type Querier interface {
+	// CountMonitorsByUser returns how many monitors user_id owns, for enforcing
+	// the per-user monitor limit.
+	CountMonitorsByUser(ctx context.Context, userID int64) (int64, error)
 	// CreateCheckResult records the outcome of one check. checked_at is passed in
 	// (the time the check started) rather than defaulted, so the next check is due
 	// interval_seconds after this one started, not after it finished.
@@ -18,36 +20,62 @@ type Querier interface {
 	// method in internal/db/monitors.sql.go; the suffix sets what it returns
 	// (:one = a single row, :many = a slice, :execrows = rows affected).
 	// Comments placed right after a "-- name:" line become that method's doc comment.
-	// CreateMonitor inserts a new monitor and returns it with its generated ID and
-	// timestamps. is_active is left to its default (true).
+	// CreateMonitor inserts a new monitor owned by user_id and returns it with its
+	// generated ID and timestamps. is_active is left to its default (true).
 	CreateMonitor(ctx context.Context, arg CreateMonitorParams) (Monitor, error)
-	// DeleteMonitor removes a monitor (and, by cascade, its check results) and
-	// returns the number of rows deleted; 0 means the ID did not exist.
-	DeleteMonitor(ctx context.Context, id int64) (int64, error)
-	// GetMonitor returns the monitor with the given ID, or pgx.ErrNoRows if none exists.
-	GetMonitor(ctx context.Context, id int64) (Monitor, error)
+	// CreateSession records a login that is valid until expires_at.
+	CreateSession(ctx context.Context, arg CreateSessionParams) error
+	// CreateUser inserts an account and returns it. A second account with the same
+	// email (ignoring case) fails with a unique violation (SQLSTATE 23505).
+	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
+	// DeleteExpiredSessions removes every expired session and returns how many
+	// were removed.
+	DeleteExpiredSessions(ctx context.Context) (int64, error)
+	// DeleteMonitor removes a monitor owned by user_id (and, by cascade, its check
+	// results) and returns the number of rows deleted; 0 means no such monitor
+	// belongs to that user.
+	DeleteMonitor(ctx context.Context, arg DeleteMonitorParams) (int64, error)
+	// DeleteSession ends a session (logout). Deleting an unknown token is not an
+	// error.
+	DeleteSession(ctx context.Context, tokenHash []byte) error
+	// GetMonitor returns the monitor with the given ID if user_id owns it, or
+	// pgx.ErrNoRows otherwise. SECURITY: another user's monitor looks exactly like
+	// a missing one, so handlers can't reveal that it exists.
+	GetMonitor(ctx context.Context, arg GetMonitorParams) (Monitor, error)
+	// GetSessionUser returns the user a live session belongs to, or pgx.ErrNoRows
+	// if the token is unknown or the session has expired.
+	GetSessionUser(ctx context.Context, tokenHash []byte) (GetSessionUserRow, error)
+	// GetUserByEmail returns the account with the given email, ignoring case, or
+	// pgx.ErrNoRows if there is none. lower() on both sides uses the
+	// users_email_lower_idx index.
+	GetUserByEmail(ctx context.Context, email string) (User, error)
 	// ListCheckResults returns up to row_limit of a monitor's results, newest first.
 	ListCheckResults(ctx context.Context, arg ListCheckResultsParams) ([]CheckResult, error)
-	// ListDueMonitors returns the active monitors whose most recent check started
-	// at least interval_seconds ago, or that have never been checked. The checker
+	// ListDueMonitors returns the active monitors, across all users, whose most
+	// recent check started at least interval_seconds ago, or that have never been
+	// checked. The checker
 	// polls this instead of keeping its own schedule, so edits, pauses, deletes and
 	// restarts take effect without any in-memory state to keep in sync.
 	ListDueMonitors(ctx context.Context) ([]Monitor, error)
-	// ListMonitors returns every monitor, newest first.
-	ListMonitors(ctx context.Context) ([]Monitor, error)
+	// ListMonitors returns the monitors user_id owns, newest first.
+	ListMonitors(ctx context.Context, userID int64) ([]Monitor, error)
 	// ListRecentCheckResults returns up to per_monitor of the newest results for
-	// every monitor, ordered by monitor and then newest first. The LATERAL join
-	// lets each monitor use the (monitor_id, checked_at) index instead of
-	// scanning the whole table.
-	ListRecentCheckResults(ctx context.Context, perMonitor int32) ([]CheckResult, error)
-	// ListUptimeStats summarizes each monitor's results since the given time.
-	// Monitors with no results in that window are left out. responded_checks
-	// counts checks that got a response; avg_response_time_ms averages only
-	// those, and is 0 when there were none.
-	ListUptimeStats(ctx context.Context, since time.Time) ([]ListUptimeStatsRow, error)
-	// UpdateMonitor replaces every editable field of a monitor, bumps updated_at,
-	// and returns the updated row.
+	// every monitor user_id owns, ordered by monitor and then newest first. The
+	// LATERAL join lets each monitor use the (monitor_id, checked_at) index
+	// instead of scanning the whole table.
+	ListRecentCheckResults(ctx context.Context, arg ListRecentCheckResultsParams) ([]CheckResult, error)
+	// ListUptimeStats summarizes the results since the given time of each monitor
+	// user_id owns. Monitors with no results in that window are left out.
+	// responded_checks counts checks that got a response; avg_response_time_ms
+	// averages only those, and is 0 when there were none.
+	ListUptimeStats(ctx context.Context, arg ListUptimeStatsParams) ([]ListUptimeStatsRow, error)
+	// UpdateMonitor replaces every editable field of a monitor owned by user_id,
+	// bumps updated_at, and returns the updated row, or pgx.ErrNoRows if no such
+	// monitor belongs to that user.
 	UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (Monitor, error)
+	// UpdateUserPasswordHash replaces a user's stored hash. Login calls it to
+	// upgrade hashes made with weaker settings than the current ones.
+	UpdateUserPasswordHash(ctx context.Context, arg UpdateUserPasswordHashParams) error
 }
 
 var _ Querier = (*Queries)(nil)

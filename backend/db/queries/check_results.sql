@@ -15,9 +15,9 @@ LIMIT @row_limit;
 
 -- name: ListRecentCheckResults :many
 -- ListRecentCheckResults returns up to per_monitor of the newest results for
--- every monitor, ordered by monitor and then newest first. The LATERAL join
--- lets each monitor use the (monitor_id, checked_at) index instead of
--- scanning the whole table.
+-- every monitor user_id owns, ordered by monitor and then newest first. The
+-- LATERAL join lets each monitor use the (monitor_id, checked_at) index
+-- instead of scanning the whole table.
 SELECT cr.* FROM monitors m
 CROSS JOIN LATERAL (
     SELECT * FROM check_results c
@@ -25,18 +25,21 @@ CROSS JOIN LATERAL (
     ORDER BY c.checked_at DESC
     LIMIT @per_monitor
 ) cr
+WHERE m.user_id = @user_id
 ORDER BY cr.monitor_id, cr.checked_at DESC;
 
 -- name: ListUptimeStats :many
--- ListUptimeStats summarizes each monitor's results since the given time.
--- Monitors with no results in that window are left out. responded_checks
--- counts checks that got a response; avg_response_time_ms averages only
--- those, and is 0 when there were none.
-SELECT monitor_id,
+-- ListUptimeStats summarizes the results since the given time of each monitor
+-- user_id owns. Monitors with no results in that window are left out.
+-- responded_checks counts checks that got a response; avg_response_time_ms
+-- averages only those, and is 0 when there were none.
+SELECT cr.monitor_id,
        count(*) AS total_checks,
-       count(*) FILTER (WHERE is_up) AS up_checks,
-       count(response_time_ms) AS responded_checks,
-       coalesce(round(avg(response_time_ms)), 0)::integer AS avg_response_time_ms
-FROM check_results
-WHERE checked_at >= @since
-GROUP BY monitor_id;
+       count(*) FILTER (WHERE cr.is_up) AS up_checks,
+       count(cr.response_time_ms) AS responded_checks,
+       coalesce(round(avg(cr.response_time_ms)), 0)::integer AS avg_response_time_ms
+FROM check_results cr
+JOIN monitors m ON m.id = cr.monitor_id
+WHERE m.user_id = @user_id
+  AND cr.checked_at >= @since
+GROUP BY cr.monitor_id;
