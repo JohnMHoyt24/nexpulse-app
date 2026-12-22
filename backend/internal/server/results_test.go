@@ -103,6 +103,9 @@ func TestStatus(t *testing.T) {
 				return
 			}
 
+			if q.gotUserID != testUser.ID {
+				t.Errorf("user ID = %d, want %d", q.gotUserID, testUser.ID)
+			}
 			if q.gotPerMonitor != statusRecentResults {
 				t.Errorf("per-monitor limit = %d, want %d", q.gotPerMonitor, statusRecentResults)
 			}

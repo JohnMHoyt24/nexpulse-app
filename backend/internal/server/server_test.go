@@ -23,7 +23,6 @@ func (f fakePinger) Ping(ctx context.Context) error {
 // TestRoutes checks that the router sends requests to the right place and
 // rejects the wrong method or an unknown path with the right status code.
 func TestRoutes(t *testing.T) {
-	handler := New(fakePinger{}, &fakeQuerier{})
 
 	tests := []struct {
 		name       string
@@ -34,7 +33,9 @@ func TestRoutes(t *testing.T) {
 		{"health check returns OK", http.MethodGet, "/healthz", http.StatusOK},
 		{"wrong method is rejected", http.MethodPost, "/healthz", http.StatusMethodNotAllowed},
 		{"unknown path returns 404", http.MethodGet, "/does-not-exist", http.StatusNotFound},
-		{"list monitors", http.MethodGet, "/api/monitors", http.StatusOK},
+		{"list monitors needs a session", http.MethodGet, "/api/monitors", http.StatusUnauthorized},
+		{"me needs a session", http.MethodGet, "/api/auth/me", http.StatusUnauthorized},
+		{"signup rejects GET", http.MethodGet, "/api/auth/signup", http.StatusMethodNotAllowed},
 		{"monitors collection rejects DELETE", http.MethodDelete, "/api/monitors", http.StatusMethodNotAllowed},
 		{"monitor item rejects POST", http.MethodPost, "/api/monitors/1", http.StatusMethodNotAllowed},
 	}
@@ -43,10 +44,7 @@ func TestRoutes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// httptest builds an in-memory request and records the response,
 			// so the handler runs without opening a real network port.
-			req := httptest.NewRequest(tt.method, tt.path, nil)
-			rec := httptest.NewRecorder()
-
-			handler.ServeHTTP(rec, req)
+			rec := serveRequest(&fakeQuerier{}, httptest.NewRequest(tt.method, tt.path, nil))
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
@@ -83,7 +81,7 @@ func TestHealthCheck(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 			rec := httptest.NewRecorder()
 
-			New(fakePinger{err: tt.dbErr}, &fakeQuerier{}).ServeHTTP(rec, req)
+			New(fakePinger{err: tt.dbErr}, &fakeQuerier{}, testConfig).ServeHTTP(rec, req)
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)

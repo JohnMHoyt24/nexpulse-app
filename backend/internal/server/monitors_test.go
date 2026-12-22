@@ -1,140 +1,16 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/JohnMHoyt24/nexpulse/backend/internal/db"
 )
-
-// fakeQuerier is an in-memory db.Querier. Each method returns whatever the
-// test configured and records the arguments it was called with.
-type fakeQuerier struct {
-	monitor      db.Monitor
-	monitors     []db.Monitor
-	rowsAffected int64
-	err          error
-
-	// Check-result methods return these, so a test can make the monitor
-	// lookup succeed and the results query fail.
-	results    []db.CheckResult
-	uptime     []db.ListUptimeStatsRow
-	resultsErr error
-
-	calls          int
-	gotID          int64
-	gotCreate      db.CreateMonitorParams
-	gotUpdate      db.UpdateMonitorParams
-	gotListResults db.ListCheckResultsParams
-	gotPerMonitor  int32
-	gotSince       time.Time
-}
-
-var _ db.Querier = (*fakeQuerier)(nil)
-
-func (f *fakeQuerier) CreateCheckResult(ctx context.Context, arg db.CreateCheckResultParams) (db.CheckResult, error) {
-	f.calls++
-	return db.CheckResult{}, f.resultsErr
-}
-
-func (f *fakeQuerier) ListCheckResults(ctx context.Context, arg db.ListCheckResultsParams) ([]db.CheckResult, error) {
-	f.calls++
-	f.gotListResults = arg
-	return f.results, f.resultsErr
-}
-
-func (f *fakeQuerier) ListDueMonitors(ctx context.Context) ([]db.Monitor, error) {
-	f.calls++
-	return f.monitors, f.err
-}
-
-func (f *fakeQuerier) ListRecentCheckResults(ctx context.Context, perMonitor int32) ([]db.CheckResult, error) {
-	f.calls++
-	f.gotPerMonitor = perMonitor
-	return f.results, f.resultsErr
-}
-
-func (f *fakeQuerier) ListUptimeStats(ctx context.Context, since time.Time) ([]db.ListUptimeStatsRow, error) {
-	f.calls++
-	f.gotSince = since
-	return f.uptime, f.resultsErr
-}
-
-func (f *fakeQuerier) CreateMonitor(ctx context.Context, arg db.CreateMonitorParams) (db.Monitor, error) {
-	f.calls++
-	f.gotCreate = arg
-	return f.monitor, f.err
-}
-
-func (f *fakeQuerier) DeleteMonitor(ctx context.Context, id int64) (int64, error) {
-	f.calls++
-	f.gotID = id
-	return f.rowsAffected, f.err
-}
-
-func (f *fakeQuerier) GetMonitor(ctx context.Context, id int64) (db.Monitor, error) {
-	f.calls++
-	f.gotID = id
-	return f.monitor, f.err
-}
-
-func (f *fakeQuerier) ListMonitors(ctx context.Context) ([]db.Monitor, error) {
-	f.calls++
-	return f.monitors, f.err
-}
-
-func (f *fakeQuerier) UpdateMonitor(ctx context.Context, arg db.UpdateMonitorParams) (db.Monitor, error) {
-	f.calls++
-	f.gotUpdate = arg
-	return f.monitor, f.err
-}
-
-// errDatabase stands in for an unexpected database failure. Its text must
-// never reach the client.
-var errDatabase = errors.New("pq: secret internal detail")
-
-var sampleMonitor = db.Monitor{
-	ID:              7,
-	Name:            "Example",
-	URL:             "https://example.com",
-	Method:          http.MethodGet,
-	IntervalSeconds: 60,
-	TimeoutSeconds:  10,
-	ExpectedStatus:  http.StatusOK,
-	IsActive:        true,
-	CreatedAt:       time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-	UpdatedAt:       time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
-}
-
-const validBody = `{"name":"Example","url":"https://example.com"}`
-
-// serve runs one request through the full router against q.
-func serve(t *testing.T, q *fakeQuerier, method, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	rec := httptest.NewRecorder()
-	New(fakePinger{}, q).ServeHTTP(rec, req)
-	return rec
-}
-
-// decodeError parses an errorResponse body, failing the test if it isn't one.
-func decodeError(t *testing.T, rec *httptest.ResponseRecorder) errorResponse {
-	t.Helper()
-	var got errorResponse
-	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
-		t.Fatalf("could not decode error body: %v", err)
-	}
-	return got
-}
 
 func TestMonitorInputValidate(t *testing.T) {
 	tests := []struct {
@@ -286,6 +162,7 @@ func TestCreateMonitorPassesNormalizedParams(t *testing.T) {
 	}
 
 	want := db.CreateMonitorParams{
+		UserID:          testUser.ID,
 		Name:            "Example",
 		URL:             "https://example.com",
 		Method:          http.MethodHead,
@@ -388,6 +265,7 @@ func TestUpdateMonitorPassesParams(t *testing.T) {
 
 	want := db.UpdateMonitorParams{
 		ID:              42,
+		UserID:          testUser.ID,
 		Name:            "a",
 		URL:             "https://example.com",
 		Method:          defaultMethod,
@@ -433,18 +311,100 @@ func TestDeleteMonitor(t *testing.T) {
 	}
 }
 
-// assertGenericServerError checks that a 500 response hides the real error.
-func assertGenericServerError(t *testing.T, rec *httptest.ResponseRecorder) {
-	t.Helper()
-	body := rec.Body.String()
-	if strings.Contains(body, errDatabase.Error()) {
-		t.Errorf("response leaks internal error: %s", body)
+func TestCreateMonitorLimit(t *testing.T) {
+	tests := []struct {
+		name       string
+		count      int64
+		countErr   error
+		wantStatus int
+		wantCreate bool
+	}{
+		{"under the limit", int64(testConfig.MaxMonitorsPerUser - 1), nil, http.StatusCreated, true},
+		{"at the limit", int64(testConfig.MaxMonitorsPerUser), nil, http.StatusForbidden, false},
+		{"count fails", 0, errDatabase, http.StatusInternalServerError, false},
 	}
-	var got errorResponse
-	if err := json.Unmarshal([]byte(body), &got); err != nil {
-		t.Fatalf("could not decode error body: %v", err)
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &fakeQuerier{monitor: sampleMonitor, monitorCount: tt.count, countErr: tt.countErr}
+			rec := serve(t, q, http.MethodPost, "/api/monitors", validBody)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, tt.wantStatus, rec.Body)
+			}
+			if q.gotUserID != testUser.ID {
+				t.Errorf("counted monitors of user %d, want %d", q.gotUserID, testUser.ID)
+			}
+			if created := q.gotCreate != (db.CreateMonitorParams{}); created != tt.wantCreate {
+				t.Errorf("CreateMonitor called = %v, want %v", created, tt.wantCreate)
+			}
+			if tt.wantStatus == http.StatusInternalServerError {
+				assertGenericServerError(t, rec)
+			}
+		})
 	}
-	if got.Error != "internal server error" {
-		t.Errorf("error = %q, want %q", got.Error, "internal server error")
+}
+
+// TestMonitorRoutesScopeToUser checks that every monitor route passes the
+// logged-in user's ID to its query. The SQL does the filtering (covered by
+// the internal/db integration tests); this makes sure handlers always ask.
+func TestMonitorRoutesScopeToUser(t *testing.T) {
+	tests := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+		gotID  func(q *fakeQuerier) int64
+	}{
+		{"list", http.MethodGet, "/api/monitors", "", func(q *fakeQuerier) int64 { return q.gotUserID }},
+		{"create", http.MethodPost, "/api/monitors", validBody, func(q *fakeQuerier) int64 { return q.gotCreate.UserID }},
+		{"get", http.MethodGet, "/api/monitors/7", "", func(q *fakeQuerier) int64 { return q.gotUserID }},
+		{"update", http.MethodPut, "/api/monitors/7", validBody, func(q *fakeQuerier) int64 { return q.gotUpdate.UserID }},
+		{"delete", http.MethodDelete, "/api/monitors/7", "", func(q *fakeQuerier) int64 { return q.gotUserID }},
+		{"results", http.MethodGet, "/api/monitors/7/results", "", func(q *fakeQuerier) int64 { return q.gotUserID }},
+		{"status", http.MethodGet, "/api/status", "", func(q *fakeQuerier) int64 { return q.gotUserID }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &fakeQuerier{monitor: sampleMonitor, rowsAffected: 1}
+			rec := serve(t, q, tt.method, tt.path, tt.body)
+
+			if rec.Code >= 400 {
+				t.Fatalf("status = %d, want success (body %s)", rec.Code, rec.Body)
+			}
+			if got := tt.gotID(q); got != testUser.ID {
+				t.Errorf("query user ID = %d, want %d", got, testUser.ID)
+			}
+		})
+	}
+}
+
+// TestMonitorRoutesRequireSession checks that no monitor route runs a query
+// without a logged-in user.
+func TestMonitorRoutesRequireSession(t *testing.T) {
+	routes := []struct{ method, path, body string }{
+		{http.MethodGet, "/api/monitors", ""},
+		{http.MethodPost, "/api/monitors", validBody},
+		{http.MethodGet, "/api/monitors/7", ""},
+		{http.MethodPut, "/api/monitors/7", validBody},
+		{http.MethodDelete, "/api/monitors/7", ""},
+		{http.MethodGet, "/api/monitors/7/results", ""},
+		{http.MethodGet, "/api/status", ""},
+		{http.MethodGet, "/api/auth/me", ""},
+	}
+
+	for _, rt := range routes {
+		t.Run(rt.method+" "+rt.path, func(t *testing.T) {
+			q := &fakeQuerier{monitor: sampleMonitor, rowsAffected: 1}
+			rec := serveRequest(q, newRequest(rt.method, rt.path, rt.body))
+
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+			}
+			if q.calls != 0 {
+				t.Errorf("querier called %d times without a session", q.calls)
+			}
+		})
 	}
 }

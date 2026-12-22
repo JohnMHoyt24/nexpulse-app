@@ -17,9 +17,9 @@ import (
 	"github.com/JohnMHoyt24/nexpulse/backend/internal/db"
 )
 
-func createMonitor(t *testing.T, ctx context.Context, q *db.Queries) db.Monitor {
+func createMonitor(t *testing.T, ctx context.Context, q *db.Queries, userID int64) db.Monitor {
 	t.Helper()
-	m, err := q.CreateMonitor(ctx, validParams())
+	m, err := q.CreateMonitor(ctx, validParams(userID))
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
@@ -45,18 +45,19 @@ func recordResult(t *testing.T, ctx context.Context, q *db.Queries, monitorID in
 func TestListDueMonitors(t *testing.T) {
 	ctx, q := newTestQueries(t)
 	now := time.Now()
+	user := createUser(t, ctx, q)
 
-	neverChecked := createMonitor(t, ctx, q)
+	neverChecked := createMonitor(t, ctx, q, user.ID)
 
-	recentlyChecked := createMonitor(t, ctx, q)
+	recentlyChecked := createMonitor(t, ctx, q, user.ID)
 	recordResult(t, ctx, q, recentlyChecked.ID, now.Add(-10*time.Second), true, 50)
 
-	overdue := createMonitor(t, ctx, q) // interval is 60s
+	overdue := createMonitor(t, ctx, q, user.ID) // interval is 60s
 	recordResult(t, ctx, q, overdue.ID, now.Add(-2*time.Minute), true, 50)
 
-	paused := createMonitor(t, ctx, q)
+	paused := createMonitor(t, ctx, q, user.ID)
 	if _, err := q.UpdateMonitor(ctx, db.UpdateMonitorParams{
-		ID: paused.ID, Name: paused.Name, URL: paused.URL, Method: paused.Method,
+		ID: paused.ID, UserID: user.ID, Name: paused.Name, URL: paused.URL, Method: paused.Method,
 		IntervalSeconds: paused.IntervalSeconds, TimeoutSeconds: paused.TimeoutSeconds,
 		ExpectedStatus: paused.ExpectedStatus, IsActive: false,
 	}); err != nil {
@@ -94,8 +95,10 @@ func TestListDueMonitors(t *testing.T) {
 func TestCheckResultQueries(t *testing.T) {
 	ctx, q := newTestQueries(t)
 	now := time.Now()
+	user := createUser(t, ctx, q)
+	stranger := createUser(t, ctx, q)
 
-	m := createMonitor(t, ctx, q)
+	m := createMonitor(t, ctx, q, user.ID)
 	old := recordResult(t, ctx, q, m.ID, now.Add(-48*time.Hour), true, 999) // outside 24h window
 	up := recordResult(t, ctx, q, m.ID, now.Add(-2*time.Minute), true, 100)
 	down := recordResult(t, ctx, q, m.ID, now.Add(-1*time.Minute), false, 0)
@@ -118,10 +121,10 @@ func TestCheckResultQueries(t *testing.T) {
 	})
 
 	t.Run("ListRecentCheckResults limits per monitor", func(t *testing.T) {
-		other := createMonitor(t, ctx, q)
+		other := createMonitor(t, ctx, q, user.ID)
 		otherResult := recordResult(t, ctx, q, other.ID, now, true, 10)
 
-		got, err := q.ListRecentCheckResults(ctx, 2)
+		got, err := q.ListRecentCheckResults(ctx, db.ListRecentCheckResultsParams{PerMonitor: 2, UserID: user.ID})
 		if err != nil {
 			t.Fatalf("ListRecentCheckResults: %v", err)
 		}
@@ -143,7 +146,7 @@ func TestCheckResultQueries(t *testing.T) {
 	})
 
 	t.Run("ListUptimeStats covers only the window", func(t *testing.T) {
-		got, err := q.ListUptimeStats(ctx, now.Add(-24*time.Hour))
+		got, err := q.ListUptimeStats(ctx, db.ListUptimeStatsParams{UserID: user.ID, Since: now.Add(-24 * time.Hour)})
 		if err != nil {
 			t.Fatalf("ListUptimeStats: %v", err)
 		}
@@ -163,8 +166,22 @@ func TestCheckResultQueries(t *testing.T) {
 		}
 	})
 
+	t.Run("other users see none of the results", func(t *testing.T) {
+		recent, err := q.ListRecentCheckResults(ctx, db.ListRecentCheckResultsParams{PerMonitor: 10, UserID: stranger.ID})
+		if err != nil {
+			t.Fatalf("ListRecentCheckResults: %v", err)
+		}
+		stats, err := q.ListUptimeStats(ctx, db.ListUptimeStatsParams{UserID: stranger.ID, Since: now.Add(-24 * time.Hour)})
+		if err != nil {
+			t.Fatalf("ListUptimeStats: %v", err)
+		}
+		if len(recent) != 0 || len(stats) != 0 {
+			t.Errorf("stranger sees %d results and %d stats rows, want 0 and 0", len(recent), len(stats))
+		}
+	})
+
 	t.Run("deleting the monitor deletes its results", func(t *testing.T) {
-		if _, err := q.DeleteMonitor(ctx, m.ID); err != nil {
+		if _, err := q.DeleteMonitor(ctx, db.DeleteMonitorParams{ID: m.ID, UserID: user.ID}); err != nil {
 			t.Fatalf("DeleteMonitor: %v", err)
 		}
 		got, err := q.ListCheckResults(ctx, db.ListCheckResultsParams{MonitorID: m.ID, RowLimit: 10})

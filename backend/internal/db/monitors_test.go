@@ -9,6 +9,7 @@ package db_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -58,8 +59,26 @@ func newTestQueries(t *testing.T) (context.Context, *db.Queries) {
 	return ctx, db.New(pool).WithTx(tx)
 }
 
-func validParams() db.CreateMonitorParams {
+// createUser inserts a user with an email unique to this call. Tests run in
+// a transaction that is rolled back, so these never persist.
+func createUser(t *testing.T, ctx context.Context, q *db.Queries) db.User {
+	t.Helper()
+	userSeq++
+	u, err := q.CreateUser(ctx, db.CreateUserParams{
+		Email:        fmt.Sprintf("user%d-%d@example.com", time.Now().UnixNano(), userSeq),
+		PasswordHash: "$argon2id$not-a-real-hash",
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	return u
+}
+
+var userSeq int
+
+func validParams(userID int64) db.CreateMonitorParams {
 	return db.CreateMonitorParams{
+		UserID:          userID,
 		Name:            "Example",
 		URL:             "https://example.com",
 		Method:          "GET",
@@ -71,16 +90,17 @@ func validParams() db.CreateMonitorParams {
 
 func TestMonitorLifecycle(t *testing.T) {
 	ctx, q := newTestQueries(t)
+	user := createUser(t, ctx, q)
 
-	created, err := q.CreateMonitor(ctx, validParams())
+	created, err := q.CreateMonitor(ctx, validParams(user.ID))
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
-	if created.ID == 0 || !created.IsActive || created.CreatedAt.IsZero() {
-		t.Errorf("CreateMonitor returned %+v, want generated ID, is_active=true, and timestamps", created)
+	if created.ID == 0 || !created.IsActive || created.CreatedAt.IsZero() || created.UserID != user.ID {
+		t.Errorf("CreateMonitor returned %+v, want generated ID, owner, is_active=true, and timestamps", created)
 	}
 
-	got, err := q.GetMonitor(ctx, created.ID)
+	got, err := q.GetMonitor(ctx, db.GetMonitorParams{ID: created.ID, UserID: user.ID})
 	if err != nil {
 		t.Fatalf("GetMonitor: %v", err)
 	}
@@ -90,6 +110,7 @@ func TestMonitorLifecycle(t *testing.T) {
 
 	updated, err := q.UpdateMonitor(ctx, db.UpdateMonitorParams{
 		ID:              created.ID,
+		UserID:          user.ID,
 		Name:            "Renamed",
 		URL:             "https://example.org",
 		Method:          "HEAD",
@@ -108,7 +129,7 @@ func TestMonitorLifecycle(t *testing.T) {
 		t.Errorf("UpdateMonitor changed created_at from %v to %v", created.CreatedAt, updated.CreatedAt)
 	}
 
-	deleted, err := q.DeleteMonitor(ctx, created.ID)
+	deleted, err := q.DeleteMonitor(ctx, db.DeleteMonitorParams{ID: created.ID, UserID: user.ID})
 	if err != nil {
 		t.Fatalf("DeleteMonitor: %v", err)
 	}
@@ -116,29 +137,30 @@ func TestMonitorLifecycle(t *testing.T) {
 		t.Errorf("DeleteMonitor rows = %d, want 1", deleted)
 	}
 
-	if _, err := q.GetMonitor(ctx, created.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.GetMonitor(ctx, db.GetMonitorParams{ID: created.ID, UserID: user.ID}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("GetMonitor after delete: err = %v, want pgx.ErrNoRows", err)
 	}
 }
 
 func TestMissingMonitor(t *testing.T) {
 	ctx, q := newTestQueries(t)
+	user := createUser(t, ctx, q)
 
 	// IDs come from an identity column starting at 1, so -1 never exists.
 	const missingID = -1
 
-	if _, err := q.GetMonitor(ctx, missingID); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := q.GetMonitor(ctx, db.GetMonitorParams{ID: missingID, UserID: user.ID}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("GetMonitor: err = %v, want pgx.ErrNoRows", err)
 	}
 
 	if _, err := q.UpdateMonitor(ctx, db.UpdateMonitorParams{
-		ID: missingID, Name: "a", URL: "https://example.com", Method: "GET",
+		ID: missingID, UserID: user.ID, Name: "a", URL: "https://example.com", Method: "GET",
 		IntervalSeconds: 60, TimeoutSeconds: 10, ExpectedStatus: 200,
 	}); !errors.Is(err, pgx.ErrNoRows) {
 		t.Errorf("UpdateMonitor: err = %v, want pgx.ErrNoRows", err)
 	}
 
-	deleted, err := q.DeleteMonitor(ctx, missingID)
+	deleted, err := q.DeleteMonitor(ctx, db.DeleteMonitorParams{ID: missingID, UserID: user.ID})
 	if err != nil {
 		t.Fatalf("DeleteMonitor: %v", err)
 	}
@@ -149,27 +171,23 @@ func TestMissingMonitor(t *testing.T) {
 
 func TestListMonitorsNewestFirst(t *testing.T) {
 	ctx, q := newTestQueries(t)
+	user := createUser(t, ctx, q)
 
-	before, err := q.ListMonitors(ctx)
-	if err != nil {
-		t.Fatalf("ListMonitors: %v", err)
-	}
-
-	first, err := q.CreateMonitor(ctx, validParams())
+	first, err := q.CreateMonitor(ctx, validParams(user.ID))
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
-	second, err := q.CreateMonitor(ctx, validParams())
+	second, err := q.CreateMonitor(ctx, validParams(user.ID))
 	if err != nil {
 		t.Fatalf("CreateMonitor: %v", err)
 	}
 
-	after, err := q.ListMonitors(ctx)
+	after, err := q.ListMonitors(ctx, user.ID)
 	if err != nil {
 		t.Fatalf("ListMonitors: %v", err)
 	}
-	if len(after) != len(before)+2 {
-		t.Fatalf("ListMonitors returned %d rows, want %d", len(after), len(before)+2)
+	if len(after) != 2 {
+		t.Fatalf("ListMonitors returned %d rows, want 2", len(after))
 	}
 
 	// now() is fixed for the whole transaction, so both rows share created_at
@@ -202,7 +220,7 @@ func TestSchemaConstraints(t *testing.T) {
 			// aborts the transaction it runs in.
 			ctx, q := newTestQueries(t)
 
-			params := validParams()
+			params := validParams(createUser(t, ctx, q).ID)
 			tt.modify(&params)
 
 			_, err := q.CreateMonitor(ctx, params)
@@ -211,5 +229,74 @@ func TestSchemaConstraints(t *testing.T) {
 				t.Errorf("CreateMonitor err = %v, want a CHECK violation (%s)", err, pgCheckViolation)
 			}
 		})
+	}
+}
+
+// TestMonitorsAreScopedToOwner checks the SQL ownership filters: another
+// user's monitor must look exactly like a missing one.
+func TestMonitorsAreScopedToOwner(t *testing.T) {
+	ctx, q := newTestQueries(t)
+	owner := createUser(t, ctx, q)
+	other := createUser(t, ctx, q)
+
+	m, err := q.CreateMonitor(ctx, validParams(owner.ID))
+	if err != nil {
+		t.Fatalf("CreateMonitor: %v", err)
+	}
+
+	t.Run("GetMonitor", func(t *testing.T) {
+		if _, err := q.GetMonitor(ctx, db.GetMonitorParams{ID: m.ID, UserID: other.ID}); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("err = %v, want pgx.ErrNoRows", err)
+		}
+	})
+	t.Run("ListMonitors", func(t *testing.T) {
+		got, err := q.ListMonitors(ctx, other.ID)
+		if err != nil {
+			t.Fatalf("ListMonitors: %v", err)
+		}
+		if len(got) != 0 {
+			t.Errorf("other user sees %d monitors, want 0", len(got))
+		}
+	})
+	t.Run("CountMonitorsByUser", func(t *testing.T) {
+		for _, tc := range []struct {
+			userID int64
+			want   int64
+		}{{owner.ID, 1}, {other.ID, 0}} {
+			got, err := q.CountMonitorsByUser(ctx, tc.userID)
+			if err != nil {
+				t.Fatalf("CountMonitorsByUser: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("count for user %d = %d, want %d", tc.userID, got, tc.want)
+			}
+		}
+	})
+	t.Run("UpdateMonitor", func(t *testing.T) {
+		_, err := q.UpdateMonitor(ctx, db.UpdateMonitorParams{
+			ID: m.ID, UserID: other.ID, Name: "hijacked", URL: m.URL, Method: m.Method,
+			IntervalSeconds: m.IntervalSeconds, TimeoutSeconds: m.TimeoutSeconds, ExpectedStatus: m.ExpectedStatus,
+		})
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("err = %v, want pgx.ErrNoRows", err)
+		}
+	})
+	t.Run("DeleteMonitor", func(t *testing.T) {
+		deleted, err := q.DeleteMonitor(ctx, db.DeleteMonitorParams{ID: m.ID, UserID: other.ID})
+		if err != nil {
+			t.Fatalf("DeleteMonitor: %v", err)
+		}
+		if deleted != 0 {
+			t.Errorf("deleted %d rows, want 0", deleted)
+		}
+	})
+
+	// The owner's monitor survived all of the above unchanged.
+	got, err := q.GetMonitor(ctx, db.GetMonitorParams{ID: m.ID, UserID: owner.ID})
+	if err != nil {
+		t.Fatalf("GetMonitor as owner: %v", err)
+	}
+	if got != m {
+		t.Errorf("monitor = %+v, want it unchanged: %+v", got, m)
 	}
 }
