@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 )
 
@@ -37,6 +38,15 @@ func serverError(w http.ResponseWriter, op string, err error) {
 
 // readJSON decodes a request body containing exactly one JSON object into dst.
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	// SECURITY: a cross-site HTML form can't send application/json, and a
+	// cross-site fetch that does needs a CORS preflight, which this API never
+	// approves. Together with CrossOriginProtection and the SameSite session
+	// cookie, this blocks CSRF.
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return errors.New("Content-Type must be application/json")
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 
 	dec := json.NewDecoder(r.Body)

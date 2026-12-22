@@ -73,7 +73,9 @@ func (s *Server) handleListCheckResults(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 
 	// Look the monitor up first so an unknown ID is a 404, not an empty list.
-	if _, err := s.queries.GetMonitor(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+	// SECURITY: this lookup is also the ownership check; ListCheckResults
+	// itself doesn't filter by user, so don't remove it.
+	if _, err := s.queries.GetMonitor(ctx, db.GetMonitorParams{ID: id, UserID: userFromContext(ctx).ID}); errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "monitor not found")
 		return
 	} else if err != nil {
@@ -90,18 +92,26 @@ func (s *Server) handleListCheckResults(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleStatus returns recent results and 24-hour uptime for every monitor
-// that has been checked, in one response, so the dashboard doesn't need a
+// the user owns that has been checked, in one response, so the dashboard doesn't need a
 // request per monitor. Monitors with no results are left out.
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 
-	recent, err := s.queries.ListRecentCheckResults(ctx, statusRecentResults)
+	userID := userFromContext(ctx).ID
+
+	recent, err := s.queries.ListRecentCheckResults(ctx, db.ListRecentCheckResultsParams{
+		PerMonitor: statusRecentResults,
+		UserID:     userID,
+	})
 	if err != nil {
 		serverError(w, "status: list recent results", err)
 		return
 	}
-	stats, err := s.queries.ListUptimeStats(ctx, time.Now().Add(-uptimeWindow))
+	stats, err := s.queries.ListUptimeStats(ctx, db.ListUptimeStatsParams{
+		UserID: userID,
+		Since:  time.Now().Add(-uptimeWindow),
+	})
 	if err != nil {
 		serverError(w, "status: list uptime stats", err)
 		return

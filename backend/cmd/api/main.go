@@ -8,10 +8,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -36,6 +38,11 @@ func main() {
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
+	}
+
+	serverCfg, err := loadServerConfig()
+	if err != nil {
+		log.Fatal(err)
 	}
 
 	// ctx is cancelled when the process receives SIGINT or SIGTERM. Everything
@@ -76,7 +83,7 @@ func main() {
 	// forever (ReadHeaderTimeout in particular guards against Slowloris).
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(pool, queries),
+		Handler:           server.New(pool, queries, serverCfg),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -112,4 +119,32 @@ func main() {
 	// only waits for them to return.
 	<-checkerDone
 	log.Println("checker stopped")
+}
+
+// defaultMaxMonitorsPerUser applies when MAX_MONITORS_PER_USER is unset.
+const defaultMaxMonitorsPerUser = 20
+
+// loadServerConfig reads the API's optional settings from the environment.
+// Both defaults are the safe choice for a public deployment.
+func loadServerConfig() (server.Config, error) {
+	cfg := server.Config{CookieSecure: true, MaxMonitorsPerUser: defaultMaxMonitorsPerUser}
+
+	// SESSION_COOKIE_SECURE=false lets the session cookie work over plain
+	// HTTP, for local development only.
+	if raw := os.Getenv("SESSION_COOKIE_SECURE"); raw != "" {
+		secure, err := strconv.ParseBool(raw)
+		if err != nil {
+			return server.Config{}, fmt.Errorf("SESSION_COOKIE_SECURE must be true or false, got %q", raw)
+		}
+		cfg.CookieSecure = secure
+	}
+
+	if raw := os.Getenv("MAX_MONITORS_PER_USER"); raw != "" {
+		limit, err := strconv.Atoi(raw)
+		if err != nil || limit < 1 {
+			return server.Config{}, fmt.Errorf("MAX_MONITORS_PER_USER must be a positive integer, got %q", raw)
+		}
+		cfg.MaxMonitorsPerUser = limit
+	}
+	return cfg, nil
 }

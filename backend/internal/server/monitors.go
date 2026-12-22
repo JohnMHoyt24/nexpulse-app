@@ -172,7 +172,7 @@ func (s *Server) handleListMonitors(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 
-	monitors, err := s.queries.ListMonitors(ctx)
+	monitors, err := s.queries.ListMonitors(ctx, userFromContext(ctx).ID)
 	if err != nil {
 		serverError(w, "list monitors", err)
 		return
@@ -197,8 +197,23 @@ func (s *Server) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
+	userID := userFromContext(ctx).ID
+
+	// Count then insert can let two simultaneous creates both slip under the
+	// limit by one. That's acceptable for a soft abuse limit and avoids
+	// locking.
+	count, err := s.queries.CountMonitorsByUser(ctx, userID)
+	if err != nil {
+		serverError(w, "create monitor: count monitors", err)
+		return
+	}
+	if count >= int64(s.cfg.MaxMonitorsPerUser) {
+		writeError(w, http.StatusForbidden, fmt.Sprintf("monitor limit reached: an account can have at most %d monitors", s.cfg.MaxMonitorsPerUser))
+		return
+	}
 
 	monitor, err := s.queries.CreateMonitor(ctx, db.CreateMonitorParams{
+		UserID:          userID,
 		Name:            in.Name,
 		URL:             in.URL,
 		Method:          in.Method,
@@ -222,7 +237,7 @@ func (s *Server) handleGetMonitor(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 
-	monitor, err := s.queries.GetMonitor(ctx, id)
+	monitor, err := s.queries.GetMonitor(ctx, db.GetMonitorParams{ID: id, UserID: userFromContext(ctx).ID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "monitor not found")
 		return
@@ -249,6 +264,7 @@ func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 
 	monitor, err := s.queries.UpdateMonitor(ctx, db.UpdateMonitorParams{
 		ID:              id,
+		UserID:          userFromContext(ctx).ID,
 		Name:            in.Name,
 		URL:             in.URL,
 		Method:          in.Method,
@@ -277,7 +293,7 @@ func (s *Server) handleDeleteMonitor(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
 
-	deleted, err := s.queries.DeleteMonitor(ctx, id)
+	deleted, err := s.queries.DeleteMonitor(ctx, db.DeleteMonitorParams{ID: id, UserID: userFromContext(ctx).ID})
 	if err != nil {
 		serverError(w, "delete monitor", err)
 		return
